@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14161d">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<title>대구 버스 위젯</title>
+<style>
+:root{--bg:#14161d;--card:#1e212b;--line:#2c3040;--fg:#e8e9ef;--sub:#8e93a8;--acc:#4fc3a1;--warn:#ffb74d;--hot:#ff6b6b}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,"Malgun Gothic",sans-serif;padding:12px 14px calc(20px + env(safe-area-inset-bottom));word-break:keep-all}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+header h1{font-size:15px;margin:0;color:var(--sub);font-weight:600}
+button{font:inherit;border:0;border-radius:10px;background:var(--line);color:var(--fg);padding:8px 12px}
+button.pri{background:var(--acc);color:#0b1f18;font-weight:700}
+.stop{background:var(--card);border-radius:18px;margin-bottom:14px;overflow:hidden}
+.stop h2{margin:0;padding:12px 16px 8px;font-size:17px;display:flex;justify-content:space-between;align-items:baseline}
+.stop h2 small{font-size:12px;color:var(--sub);font-weight:400}
+.row{display:grid;grid-template-columns:76px 1fr 64px;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line)}
+.no{font-size:22px;font-weight:800;text-align:center;border-radius:10px;padding:6px 0;background:#26304a;color:#9db8ff}
+.mid .txt{font-size:14px;margin-bottom:6px}
+.mid .txt b{font-size:17px}
+.road{position:relative;height:10px;border-radius:5px;background:repeating-linear-gradient(90deg,var(--line) 0 10px,transparent 10px 18px);}
+.road::after{content:"";position:absolute;right:0;top:-3px;width:16px;height:16px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 3px #4fc3a133}
+.bus{position:absolute;top:-8px;left:0;font-size:20px;transition:left 1.6s cubic-bezier(.3,.7,.2,1);transform:translateX(-50%)}
+.bus svg{display:block}
+.eta{width:60px;height:60px;border-radius:50%;border:3px solid var(--acc);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.05}
+.eta b{font-size:22px}.eta span{font-size:11px;color:var(--sub)}
+.eta.soon{border-color:var(--warn);animation:pulse 1.2s infinite}
+.eta.now{border-color:var(--hot);animation:pulse .7s infinite}
+.eta.none{border-color:var(--line);color:var(--sub)}
+@keyframes pulse{0%{box-shadow:0 0 0 0 #ffb74d88}100%{box-shadow:0 0 0 14px #ffb74d00}}
+.eta.now{animation-name:pulseHot}@keyframes pulseHot{0%{box-shadow:0 0 0 0 #ff6b6b99}100%{box-shadow:0 0 0 14px #ff6b6b00}}
+.empty{padding:14px 16px;color:var(--sub);font-size:14px}
+.foot{color:var(--sub);font-size:12px;text-align:center;margin-top:6px}
+.hide{display:none}
+/* 설정 */
+.panel{background:var(--card);border-radius:18px;padding:14px 16px;margin-bottom:14px}
+.panel h3{margin:0 0 10px;font-size:15px}
+input[type=text],input[type=password]{width:100%;padding:11px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit}
+.res{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-top:1px solid var(--line);font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.chip{padding:7px 12px;border-radius:999px;background:var(--bg);border:1px solid var(--line);font-size:14px}
+.chip.on{background:var(--acc);color:#0b1f18;border-color:var(--acc);font-weight:700}
+.hint{color:var(--sub);font-size:12px;margin:6px 0 0;line-height:1.5}
+</style>
+</head>
+<body>
+<header><h1>🚌 대구 버스 <span id="clock"></span></h1><div><button id="btnRefresh">↻</button> <button id="btnSet">설정</button></div></header>
+<div id="view"></div>
+<div id="settings" class="hide"></div>
+<div class="foot" id="foot"></div>
+
+<script>
+/* ===== 저장소 (실패해도 앱이 죽지 않게) ===== */
+const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+let cfg=store.get('cfg',{key:'',stops:[]}); // stops:[{id,name,routes:[...]}]
+const save=()=>store.set('cfg',cfg);
+const DEFAULT_KEY=''; // 키는 파일에 넣지 않음(공개 호스팅 대비). 폰 설정에서 한 번 입력
+const API='https://apis.data.go.kr/1613000/';
+const CITY=22; // 대구
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ===== API ===== */
+async function call(path,params){
+  const u=new URL(API+path);
+  u.searchParams.set('serviceKey',decodeURIComponent(cfg.key||DEFAULT_KEY));
+  u.searchParams.set('cityCode',CITY);u.searchParams.set('_type','json');u.searchParams.set('numOfRows','100');
+  for(const k in params)u.searchParams.set(k,params[k]);
+  const r=await fetch(u);const j=await r.json();
+  const h=j.response&&j.response.header;
+  if(h&&h.resultCode!=='00')throw new Error(h.resultMsg||h.resultCode);
+  if(j.OpenAPI_ServiceResponse)throw new Error(j.OpenAPI_ServiceResponse.cmmMsgHeader.returnAuthMsg);
+  let it=j.response.body.items;it=it&&it.item;
+  return !it?[]:Array.isArray(it)?it:[it];
+}
+const searchStops=n=>call('BusSttnInfoInqireService/getSttnNoList',{nodeNm:n});
+const arrivals=id=>call('ArvlInfoInqireService/getSttnAcctoArvlPrearngeInfoList',{nodeId:id});
+
+/* ===== 데모 데이터 (API 키 없을 때 화면 확인용) ===== */
+const demoT0=Date.now();
+function demoArrivals(){
+  const el=(Date.now()-demoT0)/1000;
+  const mk=(no,sec,st)=>({routeno:no,arrtime:Math.max(0,sec-el),arrprevstationcnt:Math.max(0,Math.round(st-el/40))});
+  return [mk('급행1',900,7),mk('405',240,3),mk('508',60,1),mk('937',1500,12)];
+}
+
+/* ===== 화면 ===== */
+const state={}; // stopId -> 도착정보
+const lastPos={}; // 정류장|버스 -> 직전 버스 위치(%), 갱신 때 이어서 달리게
+function busSvg(){return '<svg width="26" height="20" viewBox="0 0 26 20"><rect x="1" y="2" width="24" height="13" rx="4" fill="#4fc3a1"/><rect x="4" y="5" width="7" height="5" rx="1" fill="#14161d"/><rect x="13" y="5" width="9" height="5" rx="1" fill="#14161d"/><circle cx="7" cy="16" r="2.5" fill="#14161d" stroke="#4fc3a1"/><circle cx="19" cy="16" r="2.5" fill="#14161d" stroke="#4fc3a1"/></svg>'}
+function render(){
+  const v=$('#view');
+  if(!cfg.stops.length&&!cfg.demo){v.innerHTML='<div class="panel"><h3>시작하기</h3><div class="hint">오른쪽 위 <b>설정</b>에서 API 키를 넣고 정류장·버스를 고르세요.<br>키 없이 모양만 보려면 설정에서 <b>데모 보기</b>.</div></div>';return}
+  const stops=cfg.demo?[{id:'demo',name:'데모 정류장 (가짜 데이터)',routes:['405','508','급행1']}]:cfg.stops;
+  v.innerHTML=stops.map(s=>{
+    const list=(state[s.id]||[]).filter(a=>s.routes.includes(String(a.routeno)));
+    const rows=s.routes.map(r=>{
+      const a=list.filter(x=>String(x.routeno)===r).sort((p,q)=>p.arrtime-q.arrtime)[0];
+      if(!a)return `<div class="row"><div class="no">${esc(r)}</div><div class="mid"><div class="txt" style="color:var(--sub)">도착 정보 없음</div><div class="road"></div></div><div class="eta none"><b>-</b></div></div>`;
+      const min=Math.floor(a.arrtime/60),stn=+a.arrprevstationcnt;
+      const cls=min<=1?'now':min<=4?'soon':'';
+      const pos=Math.max(4,100-Math.min(stn,10)*9.5);
+      return `<div class="row"><div class="no">${esc(r)}</div><div class="mid"><div class="txt"><b>${stn}</b>정거장 전</div><div class="road"><div class="bus" data-key="${esc(s.id+'|'+r)}" data-pos="${pos}" style="left:${lastPos[s.id+'|'+r]??0}%">${busSvg()}</div></div></div><div class="eta ${cls}"><b>${min<=0?'곧':min}</b><span>${min<=0?'도착':'분'}</span></div></div>`;
+    }).join('');
+    return `<div class="stop"><h2>${esc(s.name)}<small>${esc(s.no||'')}</small></h2>${rows||'<div class="empty">설정에서 버스를 고르세요</div>'}</div>`;
+  }).join('');
+  // 버스가 정류장 쪽으로 달려오는 애니메이션
+  void v.offsetHeight; // 강제 리플로우: 시작 위치를 먼저 확정해야 transition이 걸림(화면이 가려져도 동작)
+  document.querySelectorAll('.bus').forEach(b=>{b.style.left=b.dataset.pos+'%';lastPos[b.dataset.key]=+b.dataset.pos});
+}
+async function refresh(){
+  $('#foot').textContent='갱신 중…';
+  try{
+    if(cfg.demo){state.demo=demoArrivals()}
+    else for(const s of cfg.stops){state[s.id]=await arrivals(s.id)}
+    $('#foot').textContent='마지막 갱신 '+new Date().toLocaleTimeString('ko-KR');
+  }catch(e){$('#foot').textContent='오류: '+e.message}
+  render();
+}
+function tickClock(){$('#clock').textContent=new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})}
+
+/* ===== 설정 ===== */
+let pend=null; // 검색 후 선택 중인 정류장
+function openSettings(){
+  $('#view').classList.add('hide');$('#settings').classList.remove('hide');
+  $('#btnSet').textContent='완료';drawSettings();
+}
+function closeSettings(){
+  $('#settings').classList.add('hide');$('#view').classList.remove('hide');
+  $('#btnSet').textContent='설정';render();refresh();
+}
+function drawSettings(res){
+  const saved=cfg.stops.map((s,i)=>`<div class="res"><span>${esc(s.name)} <small style="color:var(--sub)">${s.routes.map(esc).join(', ')||'버스 미선택'}</small></span><button data-del="${i}">삭제</button></div>`).join('')||'<div class="hint">등록된 정류장 없음</div>';
+  $('#settings').innerHTML=`
+  <div class="panel"><h3>1. API 키</h3>
+    <input type="password" id="inKey" placeholder="공공데이터포털 인증키" value="${esc(cfg.key)}">
+    <div class="hint">data.go.kr → "국토교통부_(TAGO)_버스도착정보" 활용신청 후 받은 일반 인증키(Decoding 키 권장). 이 폰 안에만 저장됩니다.</div>
+    <div style="margin-top:8px"><button class="pri" id="btnKey">저장</button> <button id="btnDemo">${cfg.demo?'데모 끄기':'데모 보기'}</button></div></div>
+  <div class="panel"><h3>2. 정류장 추가</h3>
+    <input type="text" id="inQ" placeholder="정류장 이름 (예: 반월당)"><div style="margin-top:8px"><button class="pri" id="btnQ">검색</button></div>
+    <div id="results">${res||''}</div></div>
+  <div class="panel"><h3>내 정류장</h3>${saved}</div>`;
+  $('#btnKey').onclick=()=>{cfg.key=$('#inKey').value.trim();save();alert('저장됨')};
+  $('#btnDemo').onclick=()=>{cfg.demo=!cfg.demo;save();drawSettings()};
+  $('#btnQ').onclick=doSearch;
+  $('#inQ').onkeydown=e=>{if(e.key==='Enter')doSearch()};
+  document.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{cfg.stops.splice(+b.dataset.del,1);save();drawSettings()});
+}
+async function doSearch(){
+  const q=$('#inQ').value.trim();if(!q)return;
+  const R=$('#results');R.innerHTML='<div class="hint">검색 중…</div>';
+  try{
+    const list=await searchStops(q);
+    if(!list.length){R.innerHTML='<div class="hint">결과 없음</div>';return}
+    window._found=list;
+    R.innerHTML=list.slice(0,30).map((s,i)=>`<div class="res"><span>${esc(s.nodenm)} <small style="color:var(--sub)">${esc(s.nodeno||'')} · ${esc(s.nodeid)}</small></span><button data-pick="${i}">선택</button></div>`).join('');
+    R.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>pickStop(window._found[+b.dataset.pick]));
+  }catch(e){R.innerHTML='<div class="hint">오류: '+esc(e.message)+'</div>'}
+}
+async function pickStop(s){
+  const R=$('#results');R.innerHTML='<div class="hint">이 정류장에 오는 버스 확인 중…</div>';
+  try{
+    const arr=await arrivals(s.nodeid);
+    const nos=[...new Set(arr.map(a=>String(a.routeno)))].sort();
+    pend={id:s.nodeid,name:s.nodenm,no:s.nodeno,routes:[]};
+    R.innerHTML=`<div class="hint">${esc(s.nodenm)} — 보고 싶은 버스를 누르세요 (지금 운행 중인 버스만 보입니다. 직접 입력도 가능)</div>
+      <div class="chips">${nos.map(n=>`<span class="chip" data-r="${esc(n)}">${esc(n)}</span>`).join('')||'<span class="hint">현재 도착 예정 버스 없음</span>'}</div>
+      <div style="margin-top:8px"><input type="text" id="inR" placeholder="직접 입력 (예: 405, 급행1)"></div>
+      <div style="margin-top:8px"><button class="pri" id="btnAdd">이 정류장 추가</button></div>`;
+    R.querySelectorAll('.chip').forEach(c=>c.onclick=()=>c.classList.toggle('on'));
+    $('#btnAdd').onclick=()=>{
+      const sel=[...R.querySelectorAll('.chip.on')].map(c=>c.dataset.r);
+      const extra=($('#inR').value||'').split(/[,\s]+/).filter(Boolean);
+      pend.routes=[...new Set([...sel,...extra])];
+      if(!pend.routes.length){alert('버스를 하나 이상 고르세요');return}
+      cfg.stops.push(pend);save();drawSettings();
+    };
+  }catch(e){R.innerHTML='<div class="hint">오류: '+esc(e.message)+'</div>'}
+}
+
+/* ===== 시작 ===== */
+$('#btnSet').onclick=()=>$('#settings').classList.contains('hide')?openSettings():closeSettings();
+$('#btnRefresh').onclick=refresh;
+tickClock();setInterval(tickClock,15000);
+render();refresh();
+setInterval(()=>{if(!document.hidden&&$('#settings').classList.contains('hide'))refresh()},30000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('#settings').classList.contains('hide'))refresh()});
+</script>
+</body>
+</html>
